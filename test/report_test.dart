@@ -45,4 +45,9 @@ C：4
 仍未认领：5, 6''');
     expect(Report.nextRoundMessage(2, [4, 5, 6]), '第 2 轮可扣：4-6');
   });
+
+  test('bonusFileName', () {
+    expect(Report.bonusFileName(5, 1, 'x.PNG', 80), '05-赠1.PNG');
+    expect(Report.bonusFileName(5, 2, 'noext', 120), '005-赠2');
+  });
 }

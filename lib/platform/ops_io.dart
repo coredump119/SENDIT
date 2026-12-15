@@ -68,11 +68,13 @@ Future<ExportSummary> exportFolders({
   required ImageIndex images,
   required String outputDir,
   bool rename = true,
+  Map<int, List<String>> bonuses = const {},
   void Function(int, int)? onProgress,
 }) async {
   final folders = <String>[];
   var copied = 0;
-  final total = allocation.people.fold<int>(0, (s, x) => s + x.got.length) + allocation.unclaimed.length;
+  final handedOut = [for (final x in allocation.people) ...x.got, ...allocation.unclaimed];
+  final total = handedOut.length + handedOut.fold<int>(0, (s, n) => s + (bonuses[n]?.length ?? 0));
 
   Future<void> copyGroup(String folder, List<int> numbers) async {
     if (numbers.isEmpty) return;
@@ -87,6 +89,15 @@ Future<ExportSummary> exportFolders({
       await File(src).copy(p.join(dir.path, dstName));
       copied++;
       onProgress?.call(copied, total);
+      // 赠图跟着主图走
+      final extra = bonuses[n] ?? const <String>[];
+      for (var k = 0; k < extra.length; k++) {
+        final bName = p.basename(extra[k]);
+        final bDst = rename ? Report.bonusFileName(n, k + 1, bName, allocation.maxNumber) : bName;
+        await File(extra[k]).copy(p.join(dir.path, bDst));
+        copied++;
+        onProgress?.call(copied, total);
+      }
     }
   }
 
@@ -100,18 +111,22 @@ Future<ExportSummary> exportFolders({
   return ExportSummary(outputDir: outputDir, folders: folders, filesCopied: copied);
 }
 
-Future<void> downloadZip({required Allocation allocation, required ImageIndex images, bool rename = true, String zipName = 'sendit.zip'}) =>
+Future<void> downloadZip({required Allocation allocation, required ImageIndex images, bool rename = true, String zipName = 'sendit.zip', Map<int, List<String>> bonuses = const {}}) =>
     throw UnsupportedError('桌面版请使用文件夹导出');
 
 /// 手机：把某人的原图保存到系统相册。[album] 为 null 时只进"最近项目"。
-Future<int> saveToPhotos(PersonResult person, ImageIndex images, {String? album, bool rename = true}) async {
+Future<int> saveToPhotos(PersonResult person, ImageIndex images, {String? album, bool rename = true, Map<int, List<String>> bonuses = const {}}) =>
+    saveNumbersToPhotos(person.got, images, album: album, rename: rename, bonuses: bonuses);
+
+/// 手机：按编号顺序把一组原图存进相册（[album] 不存在会自动创建，已存在则追加）
+Future<int> saveNumbersToPhotos(List<int> numbers, ImageIndex images, {String? album, bool rename = true, Map<int, List<String>> bonuses = const {}}) async {
   if (!await Gal.hasAccess(toAlbum: album != null)) {
     await Gal.requestAccess(toAlbum: album != null);
   }
   final tmp = Directory(p.join(Directory.systemTemp.path, 'sendit_save'));
   await tmp.create(recursive: true);
   var n = 0;
-  for (final num in person.got) {
+  for (final num in numbers) {
     final src = images.byNumber[num];
     if (src == null) continue;
     var path = src;
@@ -121,6 +136,17 @@ Future<int> saveToPhotos(PersonResult person, ImageIndex images, {String? album,
     }
     await Gal.putImage(path, album: album);
     n++;
+    // 赠图紧跟主图存入
+    final extra = bonuses[num] ?? const <String>[];
+    for (var k = 0; k < extra.length; k++) {
+      var bPath = extra[k];
+      if (rename) {
+        bPath = p.join(tmp.path, Report.bonusFileName(num, k + 1, p.basename(extra[k]), images.maxNumber));
+        await File(extra[k]).copy(bPath);
+      }
+      await Gal.putImage(bPath, album: album);
+      n++;
+    }
   }
   return n;
 }

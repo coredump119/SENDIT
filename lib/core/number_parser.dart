@@ -17,6 +17,12 @@ class NumberParser {
   static final _cancelPre = RegExp(r'(退掉|退|取消|不要|放弃|去掉|删掉|删)\s*(\d+)');
   static final _cancelPost = RegExp(r'(\d+)\s*(不要了|不要|退了|退|取消|放弃|去掉|删掉)');
   static final _range = RegExp(r'(\d+)\s*[-~～—–－至]\s*(\d+)|(\d+)\s*到\s*(\d+)');
+  /// 帮扣：帮xxx扣 / 帮xxx： / 帮 xxx 要 / 替xxx扣
+  static final _onBehalf = RegExp(r'^\s*[帮替代]\s*(.+?)\s*(?:扣|要|拿|抢|[：:])\s*');
+  /// 备选：24（如果没有的话就28）/ 24 没了就 28 / 24 或 28 / 24(没有的话28)
+  static final _fallbackCond = RegExp(
+      r'(\d+)\s*[（(]?\s*(?:如果|要是|若)?\s*(?:没有|没了|没得|没的话|不行|被扣|抢不到|被抢|没的)[^\d]{0,8}?(\d+)\s*[）)]?');
+  static final _fallbackOr = RegExp(r'(\d+)\s*(?:或者|或|or|OR)\s*(\d+)');
   static final _bracketEmoji = RegExp(r'\[[^\]]{1,10}\]');
   static final _number = RegExp(r'\d+');
 
@@ -59,6 +65,32 @@ class NumberParser {
 
     // 0. 表情 / 系统标记
     text = text.replaceAll(_bracketEmoji, ' ');
+
+    // 0.5 帮扣：取出受益人
+    String? onBehalfOf;
+    final ob = _onBehalf.firstMatch(text);
+    if (ob != null) {
+      final who = ob[1]!.trim();
+      if (who.isNotEmpty && who != '我' && who != '自己' && who != '本人') onBehalfOf = who;
+      text = text.substring(ob.end);
+    }
+
+    // 0.6 备选号：主号先登记，备选号单独记下，不当成独立认领
+    final fallbackOf = <int, int>{};
+    void addFallback(int a, int b) {
+      if (a >= 1 && a <= maxNumber && b >= 1 && b <= maxNumber && a != b) {
+        addClaim(a);
+        fallbackOf[a] = b;
+      }
+    }
+    text = text.replaceAllMapped(_fallbackCond, (m) {
+      addFallback(int.parse(m[1]!), int.parse(m[2]!));
+      return ' ';
+    });
+    text = text.replaceAllMapped(_fallbackOr, (m) {
+      addFallback(int.parse(m[1]!), int.parse(m[2]!));
+      return ' ';
+    });
 
     // 1. 换号：a换b
     text = text.replaceAllMapped(_swap, (m) {
@@ -109,6 +141,7 @@ class NumberParser {
         cancels: const [],
         status: ParseStatus.noise,
         outOfRange: outOfRange,
+        onBehalfOf: onBehalfOf,
       );
     }
 
@@ -123,6 +156,8 @@ class NumberParser {
       cancels: cancels,
       status: ambiguous ? ParseStatus.ambiguous : ParseStatus.ok,
       outOfRange: outOfRange,
+      onBehalfOf: onBehalfOf,
+      fallbackOf: fallbackOf,
     );
   }
 

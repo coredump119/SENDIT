@@ -14,8 +14,8 @@ class Allocator {
     final needsReview = <ParsedMessage>[];
 
     PersonResult personOf(ParsedMessage m) => people.putIfAbsent(
-          m.raw.sender,
-          () => PersonResult(name: m.raw.sender, firstOrder: m.raw.order),
+          m.claimant,
+          () => PersonResult(name: m.claimant, firstOrder: m.raw.order),
         );
 
     // 提前（早于开始时间）的消息排到最后，其余按粘贴顺序
@@ -27,8 +27,8 @@ class Allocator {
 
     for (final m in sorted) {
       if (m.raw.order < rules.anchorOrder) continue;
-      if (rules.authorName != null && m.raw.sender == rules.authorName) continue;
-      if (rules.excluded.contains(m.raw.sender)) continue;
+      if (rules.authorName != null && m.claimant == rules.authorName) continue;
+      if (rules.excluded.contains(m.claimant)) continue;
       if (rules.ignoredOrders.contains(m.raw.order)) continue;
 
       if (m.status == ParseStatus.noise) continue;
@@ -54,6 +54,12 @@ class Allocator {
         if (cur != null) {
           final l = LostTo(n, cur);
           if (!p.lostTo.contains(l)) p.lostTo.add(l);
+          // 主号被人先扣：试备选号
+          final fb = m.fallbackOf[n];
+          if (fb != null && owner[fb] == null && (limit == null || p.got.length < limit)) {
+            owner[fb] = p.name;
+            p.got.add(fb);
+          }
           continue;
         }
         if (limit != null && p.got.length >= limit) {

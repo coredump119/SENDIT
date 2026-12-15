@@ -80,6 +80,13 @@ class Report {
     return '$name (${p.got.length}张) $nums';
   }
 
+  /// 赠图文件名：`05-赠1.png`，和主图排在一起
+  static String bonusFileName(int n, int k, String originalName, int maxNumber) {
+    final main = fileNameForNumber(n, originalName, maxNumber);
+    final dot = main.lastIndexOf('.');
+    return dot < 0 ? '$main-赠$k' : '${main.substring(0, dot)}-赠$k${main.substring(dot)}';
+  }
+
   static String fileNameForNumber(int n, String originalName, int maxNumber) {
     final width = maxNumber.toString().length.clamp(2, 4);
     final ext = originalName.contains('.')

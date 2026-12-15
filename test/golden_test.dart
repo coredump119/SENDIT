@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sendit/core/core.dart';
 import 'package:sendit/ui/app_state.dart';
 import 'package:sendit/ui/scope.dart';
 import 'package:sendit/ui/shell.dart';
@@ -86,6 +87,28 @@ void main() {
       await t.pumpAndSettle();
       await expectLater(find.byType(Shell), matchesGoldenFile('golden/textonly_$name.png'));
     }
+    AppState.desktopOverride = null;
+  });
+  testWidgets('bonus', skip: skip, (t) async {
+    AppState.desktopOverride = false;
+    await t.binding.setSurfaceSize(const Size(390, 844));
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    late AppState state;
+    await t.runAsync(() async {
+      await _loadFonts();
+      state = await _state();
+      state.setNumberRule(NumberRule.sequential);
+      final ids = state.sourcePaths;
+      state.setBonus(ids[1], true);
+      state.setBonus(ids[2], true);
+      state.setBonus(ids[5], true);
+    });
+    state.goTo(Stage.images);
+    await t.pumpWidget(AppScope(state: state, child: MaterialApp(debugShowCheckedModeBanner: false, theme: _themeWithCjk(), home: const Shell())));
+    await t.runAsync(() => Future.delayed(const Duration(milliseconds: 400)));
+    await t.pumpAndSettle();
+    await expectLater(find.byType(Shell), matchesGoldenFile('golden/bonus_01_images.png'));
     AppState.desktopOverride = null;
   });
   testWidgets('web', skip: skip, (t) => render(t, const Size(1280, 820), 'web', false, web: true));

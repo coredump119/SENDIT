@@ -58,11 +58,11 @@ Future<DropResult> fromDrop(List<XFile> files, {void Function(int done, int tota
 
 ImageProvider imageProvider(String id) => MemoryImage(_store[id]!);
 
-Future<ExportSummary> exportFolders({required Allocation allocation, required ImageIndex images, required String outputDir, bool rename = true, void Function(int, int)? onProgress}) =>
+Future<ExportSummary> exportFolders({required Allocation allocation, required ImageIndex images, required String outputDir, bool rename = true, Map<int, List<String>> bonuses = const {}, void Function(int, int)? onProgress}) =>
     throw UnsupportedError('网页版请下载 ZIP');
 
 /// 网页：打成 ZIP 并触发浏览器下载。每人一个文件夹。
-Future<void> downloadZip({required Allocation allocation, required ImageIndex images, bool rename = true, String zipName = 'sendit.zip'}) async {
+Future<void> downloadZip({required Allocation allocation, required ImageIndex images, bool rename = true, String zipName = 'sendit.zip', Map<int, List<String>> bonuses = const {}}) async {
   final archive = Archive();
   void add(String path, List<int> bytes) => archive.addFile(ArchiveFile.bytes(path, bytes));
 
@@ -73,6 +73,14 @@ Future<void> downloadZip({required Allocation allocation, required ImageIndex im
       if (bytes == null) continue;
       final name = rename ? Report.fileNameForNumber(n, id!.split('/').last, allocation.maxNumber) : id!.split('/').last;
       add('$folder/$name', bytes);
+      // 赠图跟着主图走
+      final extra = bonuses[n] ?? const <String>[];
+      for (var k = 0; k < extra.length; k++) {
+        final b = _store[extra[k]];
+        if (b == null) continue;
+        final bName = extra[k].split('/').last;
+        add('$folder/${rename ? Report.bonusFileName(n, k + 1, bName, allocation.maxNumber) : bName}', b);
+      }
     }
   }
 
@@ -113,7 +121,7 @@ List<int> _encodeUtf8(String s) {
   return out;
 }
 
-Future<int> saveToPhotos(PersonResult person, ImageIndex images, {String? album, bool rename = true}) => throw UnsupportedError('网页版不支持保存到相册');
+Future<int> saveToPhotos(PersonResult person, ImageIndex images, {String? album, bool rename = true, Map<int, List<String>> bonuses = const {}}) => throw UnsupportedError('网页版不支持保存到相册');
 Future<void> revealFolder(String path) async {}
 String? defaultOutputDir(String? imageDir) => null;
 
@@ -131,3 +139,4 @@ Future<String?> saveImageBytes(Uint8List bytes, String name, {String? dir}) asyn
   web.URL.revokeObjectURL(url);
   return null;
 }
+Future<int> saveNumbersToPhotos(List<int> numbers, ImageIndex images, {String? album, bool rename = true, Map<int, List<String>> bonuses = const {}}) => throw UnsupportedError('网页版不支持保存到相册');

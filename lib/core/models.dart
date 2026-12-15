@@ -33,6 +33,10 @@ class ParsedMessage {
   final ParseStatus status;
   /// 越界被丢掉的数字，仅用于展示
   final List<int> outOfRange;
+  /// 帮别人扣：号码记在这个人名下（限量也按这个人算）
+  final String? onBehalfOf;
+  /// 备选：主号 -> 备选号。主号被人先扣时才尝试备选号
+  final Map<int, int> fallbackOf;
 
   const ParsedMessage({
     required this.raw,
@@ -40,7 +44,12 @@ class ParsedMessage {
     required this.cancels,
     required this.status,
     this.outOfRange = const [],
+    this.onBehalfOf,
+    this.fallbackOf = const {},
   });
+
+  /// 实际的认领人
+  String get claimant => onBehalfOf ?? raw.sender;
 
   bool get hasNumbers => claims.isNotEmpty || cancels.isNotEmpty;
 }

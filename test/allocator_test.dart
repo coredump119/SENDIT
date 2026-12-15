@@ -205,6 +205,34 @@ void main() {
     });
   });
 
+  group('帮扣 / 备选', () {
+    const rules = Rules(maxNumber: 10, defaultLimit: 2);
+
+    test('帮扣记在受益人名下，限量按受益人算', () {
+      final a = alloc.allocate(msgs([['B', '帮A扣 1 2 3'], ['A', '4']]), rules);
+      expect(a.person('A')!.got, [1, 2]);
+      expect(a.person('A')!.droppedByLimit, [3, 4]);
+      expect(a.person('B'), isNull);
+    });
+
+    test('主号可拿就拿主号，备选号不占', () {
+      final a = alloc.allocate(msgs([['A', '4（没有的话就8）']]), const Rules(maxNumber: 10));
+      expect(a.person('A')!.got, [4]);
+      expect(a.owner[8], isNull);
+    });
+
+    test('主号被先扣则拿备选号', () {
+      final a = alloc.allocate(msgs([['B', '4'], ['A', '4（如果没有的话就8）']]), const Rules(maxNumber: 10));
+      expect(a.person('A')!.got, [8]);
+      expect(a.person('A')!.lostTo, [const LostTo(4, 'B')]);
+    });
+
+    test('备选号也被扣了就都没有', () {
+      final a = alloc.allocate(msgs([['B', '4 8'], ['A', '4 或 8']]), const Rules(maxNumber: 10));
+      expect(a.person('A')!.got, isEmpty);
+    });
+  });
+
   group('人的顺序', () {
     test('按首次出现', () {
       final a = alloc.allocate(msgs([['B', '1'], ['A', '2'], ['B', '3']]), const Rules(maxNumber: 10));

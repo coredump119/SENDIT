@@ -344,7 +344,8 @@ class _MessageRow extends StatelessWidget {
                           spacing: 4,
                           runSpacing: 4,
                           children: [
-                            for (final n in p.claims) Tag('$n'),
+                            if (p.onBehalfOf != null) Tag('帮 ${p.onBehalfOf}', color: Tone.moss),
+                            for (final n in p.claims) Tag(p.fallbackOf.containsKey(n) ? '$n→${p.fallbackOf[n]}' : '$n'),
                             for (final n in p.cancels) Tag('$n', strike: true, color: Tone.moss),
                             if (p.status == ParseStatus.ambiguous) const Tag('待确认', filled: true, color: Tone.moss),
                           ],

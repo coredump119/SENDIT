@@ -81,4 +81,45 @@ void main() {
       expect(p.parse(msg('5 我先扣了')).status, ParseStatus.ok);
     });
   });
+
+  group('帮扣', () {
+    test('帮xxx扣 / 帮xxx：', () {
+      var r = p.parse(msg('帮小鹿扣 1 2 4'));
+      expect(r.onBehalfOf, '小鹿');
+      expect(r.claims, [1, 2, 4]);
+      expect(r.status, ParseStatus.ok);
+      r = p.parse(msg('帮青柠：8 9 12'));
+      expect(r.onBehalfOf, '青柠');
+      expect(r.claims, [8, 9, 12]);
+      r = p.parse(msg('帮 Wendy🍀 要 3'));
+      expect(r.onBehalfOf, 'Wendy🍀');
+      expect(r.claims, [3]);
+    });
+    test('帮我扣 = 自己', () {
+      final r = p.parse(msg('帮我扣 5'));
+      expect(r.onBehalfOf, isNull);
+      expect(r.claimant, 'A');
+      expect(r.claims, [5]);
+    });
+  });
+
+  group('备选号', () {
+    test('括号条件', () {
+      final r = p.parse(msg('24（如果没有的话就28）'));
+      expect(r.claims, [24]);
+      expect(r.fallbackOf, {24: 28});
+      expect(r.status, ParseStatus.ok);
+    });
+    test('口语条件与"或"', () {
+      expect(p.parse(msg('24 没了就 28')).fallbackOf, {24: 28});
+      expect(p.parse(msg('24(没有的话28)')).fallbackOf, {24: 28});
+      expect(p.parse(msg('24 或 28')).fallbackOf, {24: 28});
+      expect(p.parse(msg('24或者28')).claims, [24]);
+    });
+    test('备选和普通号混合', () {
+      final r = p.parse(msg('3 24（没有就28） 30'));
+      expect(r.claims, [24, 3, 30]);
+      expect(r.fallbackOf, {24: 28});
+    });
+  });
 }

@@ -46,4 +46,30 @@ void main() {
     expect(src.listSync().length, 6);
     await tmp.delete(recursive: true);
   });
+
+  test('赠图跟着主图进同一个文件夹；未认领的主图带着赠图留在未认领', () async {
+    final tmp = await Directory.systemTemp.createTemp('sendit_bonus_');
+    final src = Directory(p.join(tmp.path, 'src'))..createSync();
+    for (final n in ['001', '002', '003', 'gift_a', 'gift_b']) {
+      File(p.join(src.path, '$n.png')).writeAsBytesSync(_png);
+    }
+    final ix = const ImageIndexer().index([for (final n in ['001', '002', '003']) p.join(src.path, '$n.png')]);
+    final bonuses = {
+      1: [p.join(src.path, 'gift_a.png'), p.join(src.path, 'gift_b.png')],
+      3: [p.join(src.path, 'gift_a.png')],
+    };
+    const parser = NumberParser(3);
+    final a = Allocator().allocate(
+      [parser.parse(const RawMessage(sender: '小鹿', time: null, order: 0, text: '1 2'))],
+      const Rules(maxNumber: 3),
+    );
+    final out = p.join(tmp.path, 'out');
+    final sum = await ops.exportFolders(allocation: a, images: ix, outputDir: out, bonuses: bonuses);
+    expect(sum.filesCopied, 6);
+    final mine = Directory(p.join(out, '小鹿 (2张) 1,2')).listSync().map((e) => p.basename(e.path)).toList()..sort();
+    expect(mine, ['01-赠1.png', '01-赠2.png', '01.png', '02.png']);
+    final left = Directory(p.join(out, '_未认领 (1张)')).listSync().map((e) => p.basename(e.path)).toList()..sort();
+    expect(left, ['03-赠1.png', '03.png']);
+    await tmp.delete(recursive: true);
+  });
 }
