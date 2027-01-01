@@ -11,6 +11,10 @@ bool get isDesktop => false;
 bool get isMobile => false;
 bool get isAndroid => false;
 bool get canPickFolder => false;
+bool get sandboxed => false;
+bool canRead(String id) => false;
+Future<String?> resolveRef(String ref) async => null;
+Future<int> sweepTemp(Set<String> keep) async => 0;
 
 Future<String?> pickFolder() async => null;
 Future<List<PickedImage>> listFolder(String dir) async => [];

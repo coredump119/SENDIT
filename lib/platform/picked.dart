@@ -3,7 +3,10 @@ class PickedImage {
   final String id;
   final String name;
   final DateTime? mtime;
-  const PickedImage({required this.id, required this.name, this.mtime});
+  /// 手机：这张图在系统相册里的身份。[id] 指向的那份文件是相册导出到
+  /// 临时目录的副本，随时可能被系统清掉；有了它，重开后还能按原图找回来。
+  final String? ref;
+  const PickedImage({required this.id, required this.name, this.mtime, this.ref});
 }
 
 /// 拖入结果：要么是一个文件夹，要么是一批图片

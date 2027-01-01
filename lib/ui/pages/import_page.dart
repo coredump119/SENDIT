@@ -225,7 +225,8 @@ class _ImportPageState extends State<ImportPage> {
                 isDense: true,
                 items: [
                   const DropdownMenuItem<String?>(value: null, child: Text('不排除')),
-                  for (final n in s.senders) DropdownMenuItem<String?>(value: n, child: Text(n)),
+                  // 记住的作者昵称可能不在这次的聊天里（还没粘贴）：也要列出来，否则下拉框找不到当前值
+                  for (final n in {...s.senders, if (s.authorName != null) s.authorName!}) DropdownMenuItem<String?>(value: n, child: Text(n)),
                 ],
                 onChanged: s.setAuthor,
               ),

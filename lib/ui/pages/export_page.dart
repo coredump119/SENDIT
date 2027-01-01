@@ -67,36 +67,38 @@ class _ExportPageState extends State<ExportPage> {
                 ),
               ),
               const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  SoftButton(
-                    label: '取消',
-                    small: true,
-                    onPressed: () => Navigator.of(ctx).pop(false),
-                  ),
-                  const SizedBox(width: 8),
-                  if (!s.textOnly) ...[
+              // 四个按钮在手机上一行排不下：换行，而不是把"开启"挤出弹窗
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
                     SoftButton(
-                      label: '生成拼图',
+                      label: '取消',
                       small: true,
-                      onPressed: () => showCollageDialog(ctx, s),
+                      onPressed: () => Navigator.of(ctx).pop(false),
                     ),
-                    const SizedBox(width: 8),
+                    if (!s.textOnly)
+                      SoftButton(
+                        label: '生成拼图',
+                        small: true,
+                        onPressed: () => showCollageDialog(ctx, s),
+                      ),
+                    SoftButton(
+                      label: '复制群消息',
+                      small: true,
+                      onPressed: () => _copyText(s.nextRoundMessage),
+                    ),
+                    SoftButton(
+                      label: '开启',
+                      small: true,
+                      primary: true,
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                    ),
                   ],
-                  SoftButton(
-                    label: '复制群消息',
-                    small: true,
-                    onPressed: () => _copyText(s.nextRoundMessage),
-                  ),
-                  const SizedBox(width: 8),
-                  SoftButton(
-                    label: '开启',
-                    small: true,
-                    primary: true,
-                    onPressed: () => Navigator.of(ctx).pop(true),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -396,6 +398,10 @@ class _ExportPageState extends State<ExportPage> {
                       color: Tone.inkSoft,
                     ),
                   ),
+                  if (s.missingIn(person.got) > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('缺 ${s.missingIn(person.got)} 张图', style: Tone.bodySoft.copyWith(color: Tone.ink)),
+                  ],
                   const SizedBox(height: 10),
                   _strip(s, person),
                 ],

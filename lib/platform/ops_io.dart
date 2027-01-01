@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/widgets.dart';
 import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
+import 'package:photo_manager/photo_manager.dart';
 
 import '../core/core.dart';
 import 'picked.dart';
@@ -14,6 +15,80 @@ bool get isDesktop => Platform.isMacOS || Platform.isWindows || Platform.isLinux
 bool get isMobile => Platform.isIOS || Platform.isAndroid;
 bool get isAndroid => Platform.isAndroid;
 bool get canPickFolder => isDesktop;
+
+/// macOS 沙盒：只读得到用户这一次运行里亲手选过的文件
+bool get sandboxed => Platform.isMacOS;
+
+/// 这张图现在读不读得到。用真的打开一次来判断：沙盒里"存在"不等于"能读"。
+/// 空文件（导出到一半进程就没了）也算读不到。
+bool canRead(String id) {
+  try {
+    final f = File(id).openSync();
+    try {
+      return f.lengthSync() > 0;
+    } finally {
+      f.closeSync();
+    }
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 手机：按相册身份重新取一份原图，返回文件路径；取不到返回 null
+Future<String?> resolveRef(String ref) async {
+  if (!isMobile) return null;
+  final a = await AssetEntity.fromId(ref);
+  if (a == null) return null;
+  final f = await a.originFile ?? await a.file;
+  return f?.path;
+}
+
+/// 手机临时目录里、由选图和存相册留下的图片副本所在的位置：
+/// (目录, 只认这个前缀的文件；null = 目录里全是)。
+List<(String, String?)> tempRoots(String tmp, {required bool android}) => [
+      // 存相册前改名用的副本（本应用自己写的）
+      (p.join(tmp, 'sendit_save'), null),
+      if (android)
+        // photo_manager 在 Android 10 上把原图拷进缓存目录，文件名以 pm_ 开头
+        (tmp, 'pm_')
+      else ...[
+        // photo_manager 在 iOS 上把相册原图导出到这几个目录
+        (p.join(tmp, '.image'), null),
+        (p.join(tmp, '.video'), null),
+        (p.join(tmp, '.other'), null),
+        (p.join(tmp, 'flutter-images'), null),
+      ],
+    ];
+
+/// 删掉 [roots] 里不在 [keep] 中的文件，返回腾出的字节数。只删文件，不进子目录。
+Future<int> sweepRoots(List<(String, String?)> roots, Set<String> keep) async {
+  final kept = {for (final k in keep) p.normalize(k)};
+  var freed = 0;
+  for (final (dir, prefix) in roots) {
+    final d = Directory(dir);
+    if (!await d.exists()) continue;
+    final entries = await d.list(followLinks: false).toList();
+    for (final e in entries) {
+      if (e is! File) continue;
+      if (prefix != null && !p.basename(e.path).startsWith(prefix)) continue;
+      if (kept.contains(p.normalize(e.path))) continue;
+      try {
+        final n = await e.length();
+        await e.delete();
+        freed += n;
+      } catch (_) {
+        // 正被占用的这次先不管
+      }
+    }
+  }
+  return freed;
+}
+
+/// 手机：清掉临时目录里不属于当前这一批（[keep]）的图片副本
+Future<int> sweepTemp(Set<String> keep) async {
+  if (!isMobile) return 0;
+  return sweepRoots(tempRoots(Directory.systemTemp.path, android: Platform.isAndroid), keep);
+}
 
 Future<String?> pickFolder() => getDirectoryPath();
 
@@ -83,7 +158,7 @@ Future<ExportSummary> exportFolders({
     folders.add(folder);
     for (final n in numbers) {
       final src = images.byNumber[n];
-      if (src == null) continue;
+      if (src == null || !canRead(src)) continue; // 读不到的（断点恢复后文件不在了）跳过
       final srcName = p.basename(src);
       final dstName = rename ? Report.fileNameForNumber(n, srcName, allocation.maxNumber) : srcName;
       await File(src).copy(p.join(dir.path, dstName));
@@ -92,6 +167,7 @@ Future<ExportSummary> exportFolders({
       // 赠图跟着主图走
       final extra = bonuses[n] ?? const <String>[];
       for (var k = 0; k < extra.length; k++) {
+        if (!canRead(extra[k])) continue;
         final bName = p.basename(extra[k]);
         final bDst = rename ? Report.bonusFileName(n, k + 1, bName, allocation.maxNumber) : bName;
         await File(extra[k]).copy(p.join(dir.path, bDst));
@@ -125,27 +201,36 @@ Future<int> saveNumbersToPhotos(List<int> numbers, ImageIndex images, {String? a
   }
   final tmp = Directory(p.join(Directory.systemTemp.path, 'sendit_save'));
   await tmp.create(recursive: true);
+
+  /// 存一张。改名时要先拷一份副本：存完立刻删掉，否则每存一次就在
+  /// 临时目录里多留一整份原图。
+  Future<bool> put(String src, String dstName) async {
+    if (!canRead(src)) return false; // 断点恢复后文件不在了：跳过
+    if (!rename) {
+      await Gal.putImage(src, album: album);
+      return true;
+    }
+    final copy = p.join(tmp.path, dstName);
+    await File(src).copy(copy);
+    try {
+      await Gal.putImage(copy, album: album);
+    } finally {
+      try {
+        await File(copy).delete();
+      } catch (_) {}
+    }
+    return true;
+  }
+
   var n = 0;
   for (final num in numbers) {
     final src = images.byNumber[num];
     if (src == null) continue;
-    var path = src;
-    if (rename) {
-      path = p.join(tmp.path, Report.fileNameForNumber(num, p.basename(src), images.maxNumber));
-      await File(src).copy(path);
-    }
-    await Gal.putImage(path, album: album);
-    n++;
+    if (await put(src, Report.fileNameForNumber(num, p.basename(src), images.maxNumber))) n++;
     // 赠图紧跟主图存入
     final extra = bonuses[num] ?? const <String>[];
     for (var k = 0; k < extra.length; k++) {
-      var bPath = extra[k];
-      if (rename) {
-        bPath = p.join(tmp.path, Report.bonusFileName(num, k + 1, p.basename(extra[k]), images.maxNumber));
-        await File(extra[k]).copy(bPath);
-      }
-      await Gal.putImage(bPath, album: album);
-      n++;
+      if (await put(extra[k], Report.bonusFileName(num, k + 1, p.basename(extra[k]), images.maxNumber))) n++;
     }
   }
   return n;

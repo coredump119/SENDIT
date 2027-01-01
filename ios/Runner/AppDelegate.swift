@@ -21,6 +21,26 @@ import UIKit
     } else {
       NSLog("SENDIT clipboard channel NOT registered: registrar nil")
     }
+    // 断点恢复的存档里有聊天原文：给它所在的目录打上"不进 iCloud / 电脑备份"的标记
+    if let registrar = self.registrar(forPlugin: "SenditStorage") {
+      let channel = FlutterMethodChannel(name: "sendit/storage", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "excludeFromBackup":
+          guard let path = call.arguments as? String else { result(false); return }
+          var url = URL(fileURLWithPath: path)
+          var values = URLResourceValues()
+          values.isExcludedFromBackup = true
+          do {
+            try url.setResourceValues(values)
+            result(true)
+          } catch {
+            result(false)
+          }
+        default: result(FlutterMethodNotImplemented)
+        }
+      }
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }

@@ -14,6 +14,10 @@ bool get isDesktop => false;
 bool get isMobile => false;
 bool get isAndroid => false;
 bool get canPickFolder => false;
+bool get sandboxed => false;
+bool canRead(String id) => _store.containsKey(id);
+Future<String?> resolveRef(String ref) async => null;
+Future<int> sweepTemp(Set<String> keep) async => 0;
 
 /// 网页：图片全部留在内存里，id = "序号/文件名"
 final Map<String, Uint8List> _store = {};

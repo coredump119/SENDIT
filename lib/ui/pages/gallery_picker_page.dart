@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 import '../../platform/picked.dart';
+import '../sweep_select.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
-/// 应用内相册（安卓用）：直接读系统媒体库，多选时显示选择顺序。
+/// 应用内相册（手机端）：直接读系统媒体库，多选时显示选择顺序。
+/// 点一下单选，横着划过去连选（见 sweep_select.dart）。
 /// 返回 [PickedImage] 列表（按选择顺序），取消返回 null。
 class GalleryPickerPage extends StatefulWidget {
   const GalleryPickerPage({super.key});
@@ -81,7 +83,12 @@ class _GalleryPickerPageState extends State<GalleryPickerPage> {
 
   void _toggle(AssetEntity a) {
     setState(() {
-      if (!_selected.remove(a)) _selected.add(a);
+      final at = _selected.indexWhere((e) => e.id == a.id);
+      if (at >= 0) {
+        _selected.removeAt(at);
+      } else {
+        _selected.add(a);
+      }
     });
   }
 
@@ -95,7 +102,7 @@ class _GalleryPickerPageState extends State<GalleryPickerPage> {
       final f = await a.originFile ?? await a.file;
       if (f != null) {
         final name = a.title ?? f.path.split('/').last;
-        out.add(PickedImage(id: f.path, name: name, mtime: a.modifiedDateTime));
+        out.add(PickedImage(id: f.path, name: name, mtime: a.modifiedDateTime, ref: a.id));
       }
       if (mounted) setState(() => _finishDone++);
     }
@@ -213,48 +220,53 @@ class _GalleryPickerPageState extends State<GalleryPickerPage> {
             child: Text('只显示最近 ${_assets.length} 张（共 $_total 张）', style: Tone.bodySoft),
           ),
         Expanded(
-          child: GridView.builder(
-            padding: const EdgeInsets.all(12),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 6, crossAxisSpacing: 6),
-            itemCount: _assets.length,
-            itemBuilder: (_, i) {
-              final a = _assets[i];
-              final idx = _selected.indexOf(a);
-              return GestureDetector(
-                onTap: () => _toggle(a),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Tone.paper,
-                    borderRadius: BorderRadius.circular(Tone.rSmall),
-                    border: Border.all(color: idx >= 0 ? Tone.ink : Tone.hairSoft, width: idx >= 0 ? 2 : 1),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      FutureBuilder<Uint8List?>(
-                        future: _thumb(a),
-                        builder: (_, snap) => snap.data == null
-                            ? const SizedBox()
-                            : Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true),
-                      ),
-                      if (idx >= 0) ...[
-                        Container(color: Tone.ink.withValues(alpha: 0.12)),
-                        Positioned(
-                          right: 6,
-                          top: 6,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(color: Tone.ink, borderRadius: BorderRadius.circular(999)),
-                            child: Text('${idx + 1}', style: Tone.num.copyWith(color: Tone.paper, fontSize: 13)),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
+          child: SweepSelectGrid<AssetEntity>(
+            items: _assets,
+            selected: _selected,
+            keyOf: (a) => a.id,
+            // 读原图期间选择已经定了，不再让横扫改动。
+            onChanged: (next) {
+              if (_finishing) return;
+              setState(() {
+                _selected
+                  ..clear()
+                  ..addAll(next);
+              });
             },
+            tileBuilder: (_, a, idx) => GestureDetector(
+              onTap: _finishing ? null : () => _toggle(a),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Tone.paper,
+                  borderRadius: BorderRadius.circular(Tone.rSmall),
+                  border: Border.all(color: idx >= 0 ? Tone.ink : Tone.hairSoft, width: idx >= 0 ? 2 : 1),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    FutureBuilder<Uint8List?>(
+                      future: _thumb(a),
+                      builder: (_, snap) => snap.data == null
+                          ? const SizedBox()
+                          : Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true),
+                    ),
+                    if (idx >= 0) ...[
+                      Container(color: Tone.ink.withValues(alpha: 0.12)),
+                      Positioned(
+                        right: 6,
+                        top: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(color: Tone.ink, borderRadius: BorderRadius.circular(999)),
+                          child: Text('${idx + 1}', style: Tone.num.copyWith(color: Tone.paper, fontSize: 13)),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ],

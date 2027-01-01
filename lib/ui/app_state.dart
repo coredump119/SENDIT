@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
@@ -6,6 +9,8 @@ import 'package:file_selector/file_selector.dart' show XFile;
 
 import '../platform/ops.dart' as ops;
 import '../platform/picked.dart';
+
+part 'app_state_session.dart';
 
 enum Stage { images, chat, result, export }
 
@@ -29,6 +34,8 @@ class AppState extends ChangeNotifier {
   List<String> sourcePaths = [];
   final Map<String, DateTime> _mtimes = {};
   final Map<String, String> _names = {};
+  /// 手机：图片 id -> 它在系统相册里的身份（见 [PickedImage.ref]）
+  final Map<String, String> _refs = {};
   ImageIndex? images;
   /// 导入进度（选图 / 读取时给用户看，避免以为手机卡住）
   bool importing = false;
@@ -101,8 +108,95 @@ class AppState extends ChangeNotifier {
     if (perPage != null) collagePerPage = perPage;
     if (portraitsPerRow != null) collagePortraitsPerRow = portraitsPerRow;
     if (watermark != null) collageWatermark = watermark;
+    _remember('collage', _collagePrefs);
     notifyListeners();
   }
+
+  // ---- 记住的设置：每批都差不多的那几项，改了就记最新的，新批次自动带上 ----
+  /// 每人限量、开始时间、作者昵称、导出选项、拼图排版。作者自留的编号
+  /// 每批不同，不记。
+  Map<String, dynamic> _remembered = {};
+  Map<String, dynamic> get rememberedJson => _remembered;
+
+  /// 用户动了某一项：只更新这一项（别的项当前可能是被"开下一轮"清空的，
+  /// 不能拿当前值去覆盖记着的）
+  void _remember(String key, Object? value) {
+    final m = Map.of(_remembered);
+    value == null ? m.remove(key) : m[key] = value;
+    _remembered = m;
+  }
+
+  Map<String, dynamic> get _collagePrefs => {'perPage': collagePerPage, 'perRow': collagePortraitsPerRow, 'watermark': collageWatermark};
+
+  /// 还没记过任何东西（刚升级上来）时，拿手上这一批的设置当起点
+  void _seedRemembered() {
+    if (_remembered.isNotEmpty) return;
+    final start = startTimeText.trim();
+    _remembered = {
+      if (defaultLimit != null) 'limit': defaultLimit,
+      if (_hhmm.hasMatch(start)) 'start': start,
+      if (authorName != null) 'author': authorName,
+      'rename': renameToNumber,
+      'albumPerPerson': albumPerPerson,
+      'collage': _collagePrefs,
+    };
+  }
+
+  /// 启动时读回上次记下的设置。手上已经有一批在做时只记着，不改当前这批。
+  void applyRemembered(Map<String, dynamic> j) {
+    _remembered = Map.of(j);
+    if (!hasSession) _fillFromRemembered();
+  }
+
+  void _fillFromRemembered() {
+    final j = _remembered;
+    try {
+      defaultLimit = j['limit'] as int?;
+      startTimeText = (j['start'] as String?) ?? '';
+      authorName = j['author'] as String?;
+      if (j['rename'] is bool) renameToNumber = j['rename'] as bool;
+      if (j['albumPerPerson'] is bool) albumPerPerson = j['albumPerPerson'] as bool;
+      final c = j['collage'];
+      if (c is Map) {
+        collagePerPage = (c['perPage'] as int?) ?? collagePerPage;
+        collagePortraitsPerRow = (c['perRow'] as int?) ?? collagePortraitsPerRow;
+        if (c['watermark'] is bool) collageWatermark = c['watermark'] as bool;
+      }
+    } catch (_) {
+      // 读不懂的那一项保持原样
+    }
+  }
+
+  // ---- 断点恢复（见 app_state_session.dart）----
+  /// 读不到文件的图片：编号位置保留，缩略图留空，导出时跳过
+  final Set<String> missing = {};
+  /// 每恢复一次 +1。页面拿它做 key：输入框要按恢复后的内容重建
+  int epoch = 0;
+  /// 这一批是从存档恢复的（值 = 存档时间）。只用来显示提示，关掉提示即清空
+  DateTime? restoredFrom;
+  /// 恢复后重算出的归属，和存档时不一样的编号
+  List<int> restoreDiff = [];
+  /// 放了很久的存档：先问用户要不要继续，期间不自动保存
+  PendingSession? pending;
+  /// 正在按相册身份把图片找回来
+  bool reconnecting = false;
+  int reconnectDone = 0;
+  int reconnectTotal = 0;
+  /// 上一次找回没走完（用户点了跳过，或太久没动静）：剩下的还可以接着找
+  bool reconnectPartial = false;
+  /// 换了一批图就 +1：还在路上的找回结果属于上一批，作废
+  int _batchGen = 0;
+  Completer<void>? _skip;
+  /// 测试用：代替"按相册身份取原图"
+  @visibleForTesting
+  Future<String?> Function(String ref)? resolveRefOverride;
+  /// 本次运行清掉的临时文件（字节）
+  int freedBytes = 0;
+
+  static final ImageProvider _blank = MemoryImage(
+      base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4e34HAATxAmUWecCNAAAAAElFTkSuQmCC'));
+
+  void _notify() => notifyListeners();
 
   // ---- 轮次 ----
   int round = 1;
@@ -141,8 +235,10 @@ class AppState extends ChangeNotifier {
     return [for (final m in messages) if (seen.add(m.sender)) m.sender];
   }
 
-  ImageProvider provider(String id) => ops.imageProvider(id);
-  ImageProvider thumb(String id, int width) => ResizeImage(ops.imageProvider(id), width: width);
+  /// 读不到的图（恢复上一批后文件不在了）用一块纯色占位（1×1 的图，
+  /// 拉伸成一格）：它的编号位置必须留着，否则后面的号会整体前移。
+  ImageProvider provider(String id) => missing.contains(id) ? _blank : ops.imageProvider(id);
+  ImageProvider thumb(String id, int width) => missing.contains(id) ? _blank : ResizeImage(ops.imageProvider(id), width: width);
 
   void goTo(Stage s) {
     stage = s;
@@ -177,8 +273,10 @@ class AppState extends ChangeNotifier {
     manualMax = null;
     imageDir = null;
     numberRule = NumberRule.sequential;
+    final replaced = sourcePaths.isNotEmpty;
     _setSources(picked);
     _reindex();
+    if (replaced) unawaited(sweepTemp()); // 换掉的那批图在临时目录里的副本不再需要
   }
 
   /// [append] 为 true 时加到现有图片后面，已有编号不变
@@ -218,6 +316,7 @@ class AppState extends ChangeNotifier {
       sourcePaths.add(f.id);
       _names[f.id] = f.name;
       if (f.mtime != null) _mtimes[f.id] = f.mtime!;
+      if (f.ref != null) _refs[f.id] = f.ref!;
       added++;
     }
     if (added > 0) _reindex();
@@ -238,6 +337,8 @@ class AppState extends ChangeNotifier {
       bonusIds.remove(x);
       _names.remove(x);
       _mtimes.remove(x);
+      _refs.remove(x);
+      missing.remove(x);
     }
     _reindex();
   }
@@ -283,7 +384,10 @@ class AppState extends ChangeNotifier {
     _beginImport('正在读取拖入的文件…');
     try {
       final r = await ops.fromDrop(files, onProgress: _importProgress);
-      if (r.folder != null) {
+      if (missing.isNotEmpty) {
+        // 有图读不到时，拖进来的是"把它们接回来"，不是换图或追加
+        relink(r.folder != null ? await ops.listFolder(r.folder!) : r.images);
+      } else if (r.folder != null) {
         await loadFolder(r.folder!);
       } else if (images != null) {
         appendPicked(r.images); // 已经有图时，再拖进来的是追加
@@ -296,14 +400,18 @@ class AppState extends ChangeNotifier {
   }
 
   void _setSources(List<PickedImage> files) {
+    _batchGen++;
     bonusIds.clear();
     dupAsBonus = false;
     sourcePaths = [for (final f in files) f.id];
     _mtimes.clear();
     _names.clear();
+    _refs.clear();
+    missing.clear();
     for (final f in files) {
       _names[f.id] = f.name;
       if (f.mtime != null) _mtimes[f.id] = f.mtime!;
+      if (f.ref != null) _refs[f.id] = f.ref!;
     }
   }
 
@@ -488,6 +596,8 @@ class AppState extends ChangeNotifier {
     final a = allocation;
     if (a == null) return;
     _history.add(_RoundSnapshot.capture(this));
+    // 本轮显示为自留的号，下一轮继续自留（旧存档里它可能只记在手动改动里）
+    reserved = {...reserved, ...a.reservedNumbers};
     a.owner.forEach((n, who) {
       if (who != null && who != Allocation.reservedOwner && !locked.containsKey(n)) locked[n] = (who, round);
     });
@@ -521,8 +631,334 @@ class AppState extends ChangeNotifier {
     locked.clear();
     _history.clear();
     outputDir = null;
+    _names.clear();
+    _mtimes.clear();
+    _refs.clear();
+    missing.clear();
+    _batchGen++;
+    reconnectPartial = false;
+    restoredFrom = null;
+    restoreDiff = [];
     _resetRoundInputs();
+    _fillFromRemembered(); // 每人限量、开始时间这些沿用上次的
     stage = Stage.images;
+    notifyListeners();
+    unawaited(sweepTemp()); // 上一批留在临时目录里的原图副本
+  }
+
+  // ---- 断点恢复：把图片接回来 ----
+  /// 逐张确认图片还读得到，读不到的记进 [missing]
+  void checkImages() {
+    missing
+      ..clear()
+      ..addAll([for (final id in sourcePaths) if (!ops.canRead(id)) id]);
+  }
+
+  /// 读不到图的编号，从小到大
+  List<int> get missingNumbers {
+    final idx = images;
+    if (idx == null || missing.isEmpty) return const [];
+    return [for (final e in idx.byNumber.entries) if (missing.contains(e.value)) e.key]..sort();
+  }
+
+  /// 这些编号里有几张图（含赠图）读不到
+  int missingIn(Iterable<int> numbers) {
+    final idx = images;
+    if (idx == null || missing.isEmpty) return 0;
+    var n = 0;
+    for (final x in numbers) {
+      if (missing.contains(idx.byNumber[x])) n++;
+      for (final b in bonuses[x] ?? const <String>[]) {
+        if (missing.contains(b)) n++;
+      }
+    }
+    return n;
+  }
+
+  /// 读不到的图里，还能按相册身份再找一次的有几张
+  int get missingRetryable => isMobile ? missing.where((id) => _refs[id] != null).length : 0;
+
+  /// 恢复之后调用：确认图片都在；手机上不在的按相册身份重新取一份。
+  ///
+  /// 本机上的原图一张不到一秒；慢的只有原图在 iCloud 里、网络又不好的
+  /// 时候。所以不按"每张最多等多久"算，而是看有没有动静：只要还有图在
+  /// 回来就继续，连续 [stall] 没有任何一张回来就停——最坏也只多等这一段。
+  /// 用户也可以随时 [skipReconnect]。没取回来的留在 [missing] 里，编号
+  /// 不动，之后还能再调一次接着找。
+  Future<void> reconnectImages({Duration stall = const Duration(seconds: 8), int workers = 3}) async {
+    if (reconnecting) return;
+    checkImages();
+    reconnectPartial = false;
+    final todo = isMobile
+        ? [for (final id in sourcePaths) if (missing.contains(id) && _refs[id] != null) (id, _refs[id]!)]
+        : const <(String, String)>[];
+    if (todo.isEmpty) {
+      notifyListeners();
+      return;
+    }
+    final gen = _batchGen;
+    final skip = _skip = Completer<void>();
+    final resolve = resolveRefOverride ?? ops.resolveRef;
+    reconnecting = true;
+    reconnectDone = 0;
+    reconnectTotal = todo.length;
+    notifyListeners();
+
+    final moved = <String, String>{};
+    var live = true; // 跳过 / 结束之后才回来的结果不再理会
+    var next = 0;
+    Timer? quiet;
+    void heard() {
+      quiet?.cancel();
+      quiet = Timer(stall, () {
+        if (!skip.isCompleted) skip.complete();
+      });
+    }
+
+    heard();
+    Future<void> worker() async {
+      while (live && next < todo.length) {
+        final (id, ref) = todo[next++];
+        try {
+          final path = await resolve(ref);
+          if (!live) return;
+          if (path != null && ops.canRead(path)) moved[id] = path;
+        } catch (_) {
+          // 这张取不回来（相册里删了、没权限）：留在 missing 里
+        }
+        if (!live) return;
+        heard();
+        reconnectDone++;
+        final now = DateTime.now();
+        if (now.difference(_lastProgressNotify).inMilliseconds > 80) {
+          _lastProgressNotify = now;
+          notifyListeners();
+        }
+      }
+    }
+
+    try {
+      await Future.any([
+        Future.wait([for (var i = 0; i < workers; i++) worker()]),
+        skip.future,
+      ]);
+    } finally {
+      live = false;
+      quiet?.cancel();
+      _skip = null;
+      reconnecting = false;
+      if (gen == _batchGen) {
+        reconnectPartial = skip.isCompleted; // 用户跳过，或太久没动静
+        _rehome(moved);
+      }
+      notifyListeners();
+    }
+  }
+
+  /// 不等了：已经取回来的留下，剩下的先空着
+  void skipReconnect() {
+    final c = _skip;
+    if (c != null && !c.isCompleted) c.complete();
+  }
+
+  /// 手机：相册里确实没有了的图，重新选几张补上。选中的图按编号从小到大
+  /// 依次填进空位（选的正好是原来那张时原位接回）。返回补上的张数。
+  int fillMissing(List<PickedImage> picked) {
+    if (missing.isEmpty || picked.isEmpty) return 0;
+    final idx = images;
+    final moved = <String, String>{};
+    final have = sourcePaths.toSet();
+    final fresh = <PickedImage>[];
+    for (final f in picked) {
+      if (!ops.canRead(f.id)) continue;
+      if (missing.contains(f.id)) {
+        moved[f.id] = f.id;
+      } else if (have.add(f.id)) {
+        fresh.add(f);
+      }
+    }
+    final numbered = [for (final n in missingNumbers) idx!.byNumber[n]!];
+    final holes = [
+      for (final id in numbered) if (!moved.containsKey(id)) id,
+      for (final id in sourcePaths) if (missing.contains(id) && !numbered.contains(id) && !moved.containsKey(id)) id,
+    ];
+    final filled = <PickedImage>[];
+    for (var i = 0; i < holes.length && i < fresh.length; i++) {
+      moved[holes[i]] = fresh[i].id;
+      filled.add(fresh[i]);
+    }
+    _rehome(moved);
+    for (final f in filled) {
+      f.ref != null ? _refs[f.id] = f.ref! : _refs.remove(f.id);
+      f.mtime != null ? _mtimes[f.id] = f.mtime! : _mtimes.remove(f.id);
+    }
+    if (missing.isEmpty) reconnectPartial = false;
+    notifyListeners();
+    return moved.length;
+  }
+
+  /// 桌面：用重新选的一批文件把读不到的图接回来。先认同一路径，再认同名
+  /// （同名多张时取修改时间相同的）。返回接回的张数。
+  int relink(List<PickedImage> picked) {
+    if (missing.isEmpty || picked.isEmpty) return 0;
+    final byId = {for (final f in picked) f.id: f};
+    final byName = <String, List<PickedImage>>{};
+    for (final f in picked) {
+      byName.putIfAbsent(f.name, () => []).add(f);
+    }
+    final taken = <String>{...sourcePaths.where((id) => !missing.contains(id))};
+    final moved = <String, String>{};
+    for (final id in sourcePaths) {
+      if (!missing.contains(id)) continue;
+      PickedImage? hit = byId[id];
+      if (hit == null) {
+        final same = [for (final f in byName[nameOf(id)] ?? const <PickedImage>[]) if (!taken.contains(f.id)) f];
+        if (same.length == 1) {
+          hit = same.first;
+        } else if (same.length > 1) {
+          final t = _mtimes[id];
+          hit = same.firstWhere((f) => t != null && f.mtime == t, orElse: () => same.first);
+        }
+      }
+      if (hit == null || !ops.canRead(hit.id)) continue;
+      taken.add(hit.id);
+      moved[id] = hit.id;
+    }
+    _rehome(moved);
+    notifyListeners();
+    return moved.length;
+  }
+
+  Future<int> relinkFolder() async {
+    final dir = await ops.pickFolder();
+    if (dir == null) return 0;
+    final n = relink(await ops.listFolder(dir));
+    if (n > 0 && imageDir != null) imageDir = dir;
+    return n;
+  }
+
+  Future<int> relinkFiles() async => relink(await ops.pickImages());
+
+  /// 图片换了位置（[moved]：旧 id -> 新 id）：编号、归属、已保存的标记都不变
+  void _rehome(Map<String, String> moved) {
+    moved.removeWhere((old, _) => !sourcePaths.contains(old)); // 期间被移除的图不再管
+    if (moved.isEmpty) return;
+    missing.removeAll(moved.keys);
+    final changed = {for (final e in moved.entries) if (e.key != e.value) e.key: e.value};
+    if (changed.isEmpty) return;
+    String at(String id) => changed[id] ?? id;
+    void rekey<T>(Map<String, T> m) {
+      for (final e in changed.entries) {
+        final v = m.remove(e.key);
+        if (v != null) m[e.value] = v;
+      }
+    }
+
+    // 编号可能是从文件名里认出来的：新位置沿用原来的名字，编号才不会变
+    for (final old in changed.keys) {
+      _names[old] ??= p.basename(old);
+    }
+    sourcePaths = [for (final id in sourcePaths) at(id)];
+    final b = {for (final id in bonusIds) at(id)};
+    bonusIds
+      ..clear()
+      ..addAll(b);
+    rekey(_names);
+    rekey(_mtimes);
+    rekey(_refs);
+    // 文件名没变，重排出来的编号和原来一样；只有这些标记会被 _reindex 清掉
+    final keepSaved = {...saved};
+    final keepLeft = leftoverSaved;
+    final keepSummary = exportSummary;
+    final keepStage = stage;
+    _reindex();
+    saved.addAll(keepSaved);
+    leftoverSaved = keepLeft;
+    exportSummary = keepSummary;
+    stage = keepStage;
+  }
+
+  /// 清掉手机临时目录里不属于当前这一批的图片副本（相册导出的原图、
+  /// 存相册前改名用的副本）。桌面不做任何事。
+  Future<void> sweepTemp() async {
+    if (!isMobile || pending != null) return;
+    try {
+      final n = await ops.sweepTemp({...sourcePaths});
+      if (n > 0) {
+        freedBytes += n;
+        notifyListeners();
+      }
+    } catch (_) {
+      // 清不掉不影响使用
+    }
+  }
+
+  /// 接受一份刚读到的存档：新的直接恢复，放久了的先挂起等用户决定。
+  /// 返回是否已恢复。存档读不懂时返回 false，状态不变。
+  bool offerSession(Map<String, dynamic> j, {DateTime? now, Duration fresh = const Duration(hours: 24), bool ask = false}) {
+    final at = sessionSavedAt(j);
+    final age = at == null ? null : (now ?? DateTime.now()).difference(at);
+    // ask：上一次恢复这份存档之后没有正常用起来，这次不自动恢复，先问
+    if (ask || (age != null && age > fresh)) {
+      pending = PendingSession(j, at ?? now ?? DateTime.now(), shaky: ask);
+      notifyListeners();
+      return false;
+    }
+    try {
+      restoreSession(j);
+    } catch (_) {
+      return false;
+    }
+    _afterRestore();
+    restoredFrom = at ?? now ?? DateTime.now();
+    return true;
+  }
+
+  void _afterRestore() {
+    _seedRemembered();
+    // macOS 沙盒：重开后只有重新选过的文件夹才写得进去。输出目录若不在
+    // 图片文件夹里面，留着也写不了，清掉让用户重选。
+    final out = outputDir;
+    if (ops.sandboxed && out != null && !(imageDir != null && p.isWithin(imageDir!, out))) {
+      outputDir = null;
+    }
+  }
+
+  /// 用户选了"继续上一批"
+  bool resumePending() {
+    final pd = pending;
+    if (pd == null) return false;
+    pending = null;
+    try {
+      restoreSession(pd.json);
+    } catch (_) {
+      notifyListeners();
+      return false;
+    }
+    _afterRestore();
+    return true;
+  }
+
+  /// 用户选了"开新批次"：丢掉存档（状态本来就是空的）
+  void discardPending() {
+    if (pending == null) return;
+    pending = null;
+    notifyListeners();
+    unawaited(sweepTemp());
+  }
+
+  void dismissRestoreNotice() {
+    restoredFrom = null;
+    notifyListeners();
+  }
+
+  void dismissRestoreDiff() {
+    restoreDiff = [];
+    notifyListeners();
+  }
+
+  void dismissFreed() {
+    freedBytes = 0;
     notifyListeners();
   }
 
@@ -536,6 +972,7 @@ class AppState extends ChangeNotifier {
 
   void setDefaultLimit(int? v) {
     defaultLimit = v;
+    _remember('limit', v);
     recompute();
   }
 
@@ -559,6 +996,9 @@ class AppState extends ChangeNotifier {
   /// "22:00" → 以第一条带时间的消息的日期为准；也接受 "2026/08/30 22:00"
   void setStartTimeText(String t) {
     startTimeText = t;
+    // 只记"几点"：清空就是不要了；打到一半、或带日期的（只对这一批有意义）不动
+    final hm = t.trim();
+    if (hm.isEmpty || _hhmm.hasMatch(hm)) _remember('start', hm.isEmpty ? null : hm);
     _parseStartTime();
     recompute();
   }
@@ -588,6 +1028,7 @@ class AppState extends ChangeNotifier {
 
   void setAuthor(String? name) {
     authorName = name;
+    _remember('author', name);
     recompute();
   }
 
@@ -608,10 +1049,18 @@ class AppState extends ChangeNotifier {
     recompute();
   }
 
+  /// 结果页点编号改归属。"设为自留"记进 [reserved]（和"作者自留"输入框是
+  /// 同一份）：手动改动只管本轮，开下一轮、重新解析聊天都会清掉，自留不能
+  /// 跟着没了。
   void override(int n, String? target, {bool clear = false}) {
     if (clear) {
       manualOverrides.remove(n);
+    } else if (target == Allocation.reservedOwner) {
+      reserved = {...reserved, n};
+      manualOverrides.remove(n);
     } else {
+      // 自留的号改给别人 / 放出来：不再算自留
+      if (reserved.contains(n)) reserved = {...reserved}..remove(n);
       manualOverrides[n] = target;
     }
     recompute();
@@ -641,11 +1090,13 @@ class AppState extends ChangeNotifier {
 
   void setRename(bool v) {
     renameToNumber = v;
+    _remember('rename', v);
     notifyListeners();
   }
 
   void setAlbumPerPerson(bool v) {
     albumPerPerson = v;
+    _remember('albumPerPerson', v);
     notifyListeners();
   }
 
@@ -764,6 +1215,36 @@ class _RoundSnapshot {
   final String startTimeText;
   final Set<int> approvedOrders;
   final Set<int> ignoredOrders;
+
+  _RoundSnapshot.raw({
+    required this.round,
+    required this.locked,
+    required this.chatText,
+    required this.messages,
+    required this.defaultLimit,
+    required this.personLimits,
+    required this.excluded,
+    required this.manualOverrides,
+    required this.anchorOrder,
+    required this.startTimeText,
+    required this.approvedOrders,
+    required this.ignoredOrders,
+  });
+
+  Map<String, dynamic> toJson() => _roundJson(
+        round: round,
+        locked: locked,
+        chatText: chatText,
+        messages: messages,
+        defaultLimit: defaultLimit,
+        personLimits: personLimits,
+        excluded: excluded,
+        manualOverrides: manualOverrides,
+        anchorOrder: anchorOrder,
+        startTimeText: startTimeText,
+        approvedOrders: approvedOrders,
+        ignoredOrders: ignoredOrders,
+      );
 
   _RoundSnapshot.capture(AppState s)
       : round = s.round,
